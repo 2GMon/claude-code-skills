@@ -1,0 +1,8 @@
+{
+  "name": "example-plugin",
+  "description": "Reference implementation demonstrating the full plugin structure",
+  "author": {
+    "name": "t2gmon",
+    "email": ""
+  }
+}

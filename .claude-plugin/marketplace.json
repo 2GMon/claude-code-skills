@@ -1,0 +1,31 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "claude-skills",
+  "description": "A community marketplace for Claude Code plugins, skills, and extensions",
+  "owner": {
+    "name": "t2gmon",
+    "email": ""
+  },
+  "plugins": [
+    {
+      "name": "example-plugin",
+      "description": "Reference implementation demonstrating the full plugin structure including commands and skills",
+      "author": {
+        "name": "t2gmon",
+        "email": ""
+      },
+      "source": "./plugins/example-plugin",
+      "category": "development"
+    },
+    {
+      "name": "fetch-spa",
+      "description": "Playwright リモートブラウザを使ってSPA/JS必須サイトのコンテンツを取得するプラグイン。認証状態の保存・再利用にも対応",
+      "author": {
+        "name": "t2gmon",
+        "email": ""
+      },
+      "source": "./plugins/fetch-spa",
+      "category": "productivity"
+    }
+  ]
+}

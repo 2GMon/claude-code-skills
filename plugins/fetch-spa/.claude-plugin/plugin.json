@@ -1,0 +1,8 @@
+{
+  "name": "fetch-spa",
+  "description": "Playwright リモートブラウザを使ってSPA/JS必須サイトのコンテンツを取得するプラグイン",
+  "author": {
+    "name": "t2gmon",
+    "email": ""
+  }
+}
