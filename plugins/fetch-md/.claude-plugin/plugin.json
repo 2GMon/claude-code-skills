@@ -1,0 +1,8 @@
+{
+  "name": "fetch-md",
+  "description": "任意のWebページの内容をClaude Code自身が把握してユーザーの質問に答えるためのプラグイン。既存CDP接続ブラウザの新規タブでURLを開きCrawl4AIでMarkdown化する。SPA/JS必須サイトやログイン済みセッションの再利用に対応。",
+  "author": {
+    "name": "t2gmon",
+    "email": ""
+  }
+}

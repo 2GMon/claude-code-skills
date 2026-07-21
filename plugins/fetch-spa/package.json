@@ -1,9 +1,0 @@
-{
-  "name": "fetch-spa",
-  "version": "1.0.0",
-  "type": "module",
-  "description": "Playwright リモートブラウザを使ってSPAのコンテンツを取得するスクリプト",
-  "dependencies": {
-    "playwright-core": "^1.49.0"
-  }
-}
