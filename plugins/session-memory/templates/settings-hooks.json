@@ -1,0 +1,29 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cd \"${CLAUDE_PROJECT_DIR:-$PWD}\" && jq -r '(.tool_input.file_path // \"\") + \" \" + (.tool_input.command // \"\")' | grep -q 'docs/decisions/' && python3 scripts/gen_decisions_index.py >/dev/null 2>&1 || true",
+            "timeout": 15,
+            "statusMessage": "決定の索引を作り直し中"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cd \"${CLAUDE_PROJECT_DIR:-$PWD}\" && python3 scripts/check.py --hook",
+            "timeout": 15,
+            "statusMessage": "文書体系の構造を検査中"
+          }
+        ]
+      }
+    ]
+  }
+}

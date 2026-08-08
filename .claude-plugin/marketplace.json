@@ -26,6 +26,16 @@
       },
       "source": "./plugins/fetch-md",
       "category": "productivity"
+    },
+    {
+      "name": "session-memory",
+      "description": "セッションをまたぐ記憶をファイルで持つ仕組み（決定ログ・タスク表・現在地・構造検査・起動処理）をプロジェクトに展開する",
+      "author": {
+        "name": "t2gmon",
+        "email": ""
+      },
+      "source": "./plugins/session-memory",
+      "category": "productivity"
     }
   ]
 }
