@@ -62,18 +62,18 @@ HEADER = """# 決定の索引（自動生成）
 
 ```markdown
 ---
-id: D-NNNNN
+id: D-NNNNNN
 title: "決定の一文要約"
 date: YYYY-MM-DD
 status: accepted
 superseded-by:
 relations:
   - type: amends
-    target: D-MMMMM
+    target: D-MMMMMM
     note: "その決定の何を変えたかを一文で"
 ---
 
-# D-NNNNN: 決定の一文要約
+# D-NNNNNN: 決定の一文要約
 
 - **決定**: 何をする／しないと決めたか
 - **理由**: なぜ。反証や代替案を検討したならそれも書く
