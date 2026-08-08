@@ -55,7 +55,7 @@ def title_of(rel: str) -> str:
         return "（削除済み）"
     # 題名は1行に収まる。[^\n]* にしないと、後ろの行にある引用符（amends の要点など）まで
     # 飲み込んで、決定1件の表示にフロントマター数行が混ざる（実運用で踏んだ）。
-    m = re.search(r'^id: (D-\d{4})$.*?^title: "([^\n]*)"$', p.read_text(), re.M | re.S)
+    m = re.search(r'^id: (D-\d{5})$.*?^title: "([^\n]*)"$', p.read_text(), re.M | re.S)
     return f"{m.group(1)} {m.group(2)}" if m else rel
 
 

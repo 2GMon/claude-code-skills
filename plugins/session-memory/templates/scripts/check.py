@@ -100,7 +100,7 @@ def check_decision_files() -> tuple[set, int, dict]:
             say(f"decisions/{p.name}: フロントマターが YAML として読めない（{fm['_error']}）")
             continue
         did = fm.get("id", "")
-        if not re.fullmatch(r"D-\d{4}", str(did)):
+        if not re.fullmatch(r"D-\d{5}", str(did)):
             say(f"decisions/{p.name}: id が読めない")
             continue
         num = int(did[2:])
@@ -111,7 +111,7 @@ def check_decision_files() -> tuple[set, int, dict]:
             owner[did] = p.name
         ids.add(did)
         max_num = max(max_num, num)
-        if int(p.name[:4]) != num:
+        if int(p.name[:5]) != num:
             say(f"decisions/{p.name}: ファイル名の連番と id {did} が食い違う")
         if fm.get("status") not in STATUSES:
             say(f"decisions/{p.name}: status '{fm.get('status')}' は語彙に無い（{'/'.join(sorted(STATUSES))}）")
@@ -139,7 +139,7 @@ def check_decision_files() -> tuple[set, int, dict]:
             if typ == "amends" and not (r.get("note") or "").strip():
                 say(f"decisions/{p.name}: {target} を amends（結論の一部を変えた）と書くなら "
                     "note に「何を変えたか」を書くこと。書けないなら references か relates-to")
-            if not re.fullmatch(r"D-\d{4}", target):
+            if not re.fullmatch(r"D-\d{5}", target):
                 say(f"decisions/{p.name}: relations の相手 '{target}' が決定番号ではない")
             elif int(target[2:]) >= num:
                 say(f"decisions/{p.name}: relations が自分より新しい（または同じ）{target} を指している。"
@@ -153,7 +153,7 @@ def check_relation_refs(ids: set, relations: dict) -> None:
             if not isinstance(r, dict):
                 continue
             t = str(r.get("target", ""))
-            if re.fullmatch(r"D-\d{4}", t) and t not in ids:
+            if re.fullmatch(r"D-\d{5}", t) and t not in ids:
                 say(f"{did}: relations が実在しない決定 {t} を指している")
 
 
@@ -168,7 +168,7 @@ def check_immutability() -> None:
             old_rel = rel = cols[1]
         else:
             continue
-        if not re.search(r"/\d{4}-.*\.md$", rel):
+        if not re.search(r"/\d{5}-.*\.md$", rel):
             continue
         now = (ROOT / rel).read_text() if (ROOT / rel).exists() else ""
         if not now:
@@ -177,11 +177,11 @@ def check_immutability() -> None:
         old = git("show", f"HEAD:{old_rel}")
         if old and old_rel != rel:
             # id の付け替えに伴う番号の置換だけは許す。それ以外の本文差分は下で弾く。
-            m_old = re.search(r"/(\d{4})-", old_rel)
-            m_new = re.search(r"/(\d{4})-", rel)
+            m_old = re.search(r"/(\d{5})-", old_rel)
+            m_new = re.search(r"/(\d{5})-", rel)
             if m_old and m_new:
-                old_id = f"D-{int(m_old.group(1)):04d}"
-                new_id = f"D-{int(m_new.group(1)):04d}"
+                old_id = f"D-{int(m_old.group(1)):05d}"
+                new_id = f"D-{int(m_new.group(1)):05d}"
                 if body_of(old).replace(old_id, new_id) == body_of(now):
                     continue
         if old and body_of(old) != body_of(now):
@@ -196,7 +196,7 @@ def check_refs(ids: set, max_num: int) -> None:
     for p in targets:
         if "archive" in p.parts or p.parent == DECISIONS:
             continue
-        for did in set(re.findall(r"D-\d{4}", p.read_text())):
+        for did in set(re.findall(r"D-\d{5}", p.read_text())):
             if did not in ids and int(did[2:]) <= max_num:
                 say(f"{p.relative_to(ROOT)}: 実在しない決定 {did} を参照している")
 
@@ -225,9 +225,9 @@ def check_tasks(ids: set) -> None:
         for d in re.findall(r"T-\d+", dep):
             if d not in {r[0] for r in rows}:
                 say(f"tasks.md: {tid} の依存 {d} が表に無い")
-        m = re.fullmatch(r"decision:(D-\d{4})|file:(\S+)|[—\-]", done.strip("` "))
+        m = re.fullmatch(r"decision:(D-\d{5})|file:(\S+)|[—\-]", done.strip("` "))
         if not m:
-            say(f"tasks.md: {tid} の閉じ方 '{done}' が形式外（decision:D-NNNN / file:パス / —）")
+            say(f"tasks.md: {tid} の閉じ方 '{done}' が形式外（decision:D-NNNNN / file:パス / —）")
         elif m.group(1) and m.group(1) in ids:
             say(f"tasks.md: {tid} の完了条件 {m.group(1)} は既に存在する。終わったなら行を消すこと")
         elif m.group(2) and (ROOT / m.group(2)).exists():
@@ -269,11 +269,11 @@ def check_current_state(ids: set, max_num: int) -> None:
             say(f"{label} が空。現在地の入口なので、決定番号つきで数行だけ書くこと")
             continue
         for ln in body:
-            if not re.search(r"D-\d{4}", ln):
+            if not re.search(r"D-\d{5}", ln):
                 say(f"{label}: 決定番号の無い行がある——出所が辿れないので写しになる: 「{ln.strip()[:40]}…」")
-        refs = [int(m[2:]) for m in re.findall(r"D-\d{4}", "\n".join(body))]
+        refs = [int(m[2:]) for m in re.findall(r"D-\d{5}", "\n".join(body))]
         if refs and max_num - max(refs) > 10:
-            say(f"{label}: 参照が D-{max(refs):04d} 止まりで、最新は D-{max_num:04d}（{max_num - max(refs)}件差）。"
+            say(f"{label}: 参照が D-{max(refs):05d} 止まりで、最新は D-{max_num:05d}（{max_num - max(refs)}件差）。"
                 "状態が更新されていない可能性がある")
 
 def check_generated() -> None:
