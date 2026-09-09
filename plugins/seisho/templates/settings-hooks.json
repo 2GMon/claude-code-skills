@@ -1,0 +1,28 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "__SEISHO_DIR__/scripts/record-md.sh",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "__SEISHO_DIR__/scripts/prompt-seisho.sh",
+            "timeout": 15,
+            "statusMessage": "触れた Markdown を確認中"
+          }
+        ]
+      }
+    ]
+  }
+}
