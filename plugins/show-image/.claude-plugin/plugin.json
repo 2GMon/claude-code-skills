@@ -1,0 +1,8 @@
+{
+  "name": "show-image",
+  "description": "画像ファイルをユーザーの端末に表示する。tmux のペインまたは専用ウィンドウに kitty グラフィクスで描画し、複数枚は1枚に組んで並べる。リモートホスト上の画像も host:path で渡せる。",
+  "author": {
+    "name": "t2gmon",
+    "email": ""
+  }
+}

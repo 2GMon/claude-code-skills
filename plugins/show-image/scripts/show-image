@@ -1,0 +1,415 @@
+#!/usr/bin/env python3
+"""画像を tmux の専用ウィンドウに表示する。複数枚は1枚に組んでから出す。
+
+使い方: show-image [-g 段数x列数] [-n] [-p|-w] <画像パス> [画像パス ...]
+  パスは `ホスト:パス` の形でリモートも指定できる。
+  `-n` はキーを待たずにすぐ描く（`SHOW_IMAGE_NOWAIT=1` でも同じ）。
+  `-p` は今のウィンドウを左右に分けて右に出す（既定）。`-v` は上下に分けて下。
+  `-w` は専用ウィンドウ。
+
+**複数枚は Python 側で1枚の画像に組む。** 端末に何枚も置こうとすると、
+転送の順番・配置の指示・ラベルの位置をそれぞれ別に扱うことになって壊れやすい。
+組んでしまえば**端末に置くのは1枚だけ**で済む。
+
+**chafa は使わない。** `chafa -f kitty` は画像を「1セル 8x8 ピクセル」として
+送るのに、セルの表示先の高さは実際には 16 前後ある。**送る解像度とセル数の
+指定が食い違うので、端末が縦に2倍引き伸ばしてぼやける。**
+
+**出力を標準出力に返してはいけない。** 画像はエスケープシーケンスなので、
+Bash ツール経由だと**Claude のコンテキストに巨大な base64 が流れ込むだけで
+画面には出ない**（896x1152 の PNG 1枚で 611KB）。ペインの tty に直接書く。
+
+**描く前にウィンドウを表に出す。** tmux は kitty の画像を知らないので、
+描いた後に切り替えると全面再描画で画像だけ消える。
+
+**大きさは端末に合わせさせる。** 1セルが何ピクセルかは端末しか知らず、
+tmux はセル数しか教えてくれない。聞く手段も無い（端末の返事は tmux が
+横取りする）。**そこで「何セル分に収めて描け」という指定で置く。**
+必要なのはセルの縦横比（既定 2:1）だけで、絶対値を知らずに画面いっぱいに出せる。
+組む解像度は多めに取っておき、**端末には縮小させる**（拡大させるとぼける）。
+
+**置く位置は自分で計算して指定する。** 置かれるのは端末のカーソル位置だが、
+tmux がカーソルを動かすのは再描画のときだけで、素通しの列はその前に端末へ
+届く。任せると左上に出る。**カーソル移動と画像は同じ DCS に入れる**
+（分けると tmux が合間に自分のカーソル移動を挟んで打ち消す）。
+
+**ペインではまず `cat` を走らせ、描き終えてからシェルに切り替える。**
+最初からシェルだとプロンプトが非同期に出て画像の上に空行が挟まる。
+
+**出し先は左右分割（既定）・上下分割・専用ウィンドウ**（`-p` / `-v` / `-w`）。
+分割なら claude と並べて見られるが、その分だけ狭くなる。
+**縦長の画像は上下に分けると極端に小さくなる**ので左右のほうがよい。
+
+**そこではこのスクリプト自身が居座ってキーを待つ**（`--view`）。
+**最初は何も描かない。`r` を押すまで画像は出さない。**
+見せてよいタイミングかどうかは端末の前の人にしか分からないため
+（人に見られたくない画像が不意に出るのを避ける）。**`-n` を付けるとすぐ描く。**
+以後は `r` で描き直し、`q` で画像を消して終了する。kitty の画像は端末が持っていて
+tmux は知らず、**画面の絶対位置に貼り付いて他のウィンドウの上にも残る**ので、
+**消す手段を必ず1つ持たせておく必要がある。**
+
+ウィンドウを出入りするたびの消去と貼り直しはフックでもやる（`on-window`）。
+
+環境変数:
+  SHOW_IMAGE_WINDOW  ウィンドウ名（既定 img）
+  SHOW_IMAGE_GRID    並びの既定値（`-g` と同じ書式）
+  SHOW_IMAGE_GAP     画像どうしの隙間のピクセル数（既定 4）
+  SHOW_IMAGE_NOWAIT  1 なら `-n` と同じ（キーを待たずに描く）
+  SHOW_IMAGE_PLACE   `pane`（左右。既定）/ `vpane`（上下）/ `window`
+  SHOW_IMAGE_CELL    セルの縦横比の目安（既定 8x16 = 縦が横の2倍）。
+                     **比だけが効く。** 絶対値は組む画像の解像度に効くだけ
+"""
+import base64, io, json, math, os, subprocess, sys, tarfile, time
+
+WIN = os.environ.get("SHOW_IMAGE_WINDOW", "img")
+CW, CH = (int(v) for v in os.environ.get("SHOW_IMAGE_CELL", "8x16").split("x"))
+GAP = int(os.environ.get("SHOW_IMAGE_GAP", 4))
+CHUNK = 4096
+BG = (24, 24, 24)
+FG = (200, 200, 200)
+LABEL_H = 16
+CACHE = os.path.expanduser("~/.cache/show-image")
+FONTS = ["/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+         "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"]
+
+
+def tmux(*a):
+    return subprocess.run(("tmux",) + a, capture_output=True, text=True).stdout.strip()
+
+
+def grid(n, spec=None):
+    """n 枚をどう並べるか。(段数, 列数) を返す。
+
+    `spec`（"3x2" の形）があればそれに従う。無ければ
+    2枚は上下、3〜4枚は2行2列、5〜6枚は3行2列、7〜9枚は3行3列。
+    **段数を先に決める**（縦長の画像を横に並べると1枚が小さくなりすぎる）。
+    """
+    if spec:
+        r, c = (int(v) for v in spec.lower().split("x"))
+        return r, c
+    r = math.ceil(math.sqrt(n))
+    return r, math.ceil(n / r)
+
+
+def read(args):
+    """引数を (名前, 画像のバイト列) の並びにする。順序は引数どおり。
+
+    `host:path` はリモートから読む。**scp で一時ファイルに落とさない。**
+    `tar` で標準出力に流させて、そのままメモリで受け取る。
+    **同じホストの分は1回の ssh にまとめる**（接続のたびに待たされるため）。
+    """
+    out = [None] * len(args)
+    remote = {}
+    for i, f in enumerate(args):
+        if ":" in f and not os.path.exists(f):
+            host, path = f.split(":", 1)
+            remote.setdefault(host, []).append((i, path))
+        elif os.path.isfile(f):
+            out[i] = open(f, "rb").read()
+    for host, items in remote.items():
+        # パスは引用しない。**`~` をリモートのシェルに展開させるため。**
+        cmd = "tar cf - -- " + " ".join(path for _, path in items)
+        r = subprocess.run(["ssh", host, cmd], capture_output=True)
+        if r.returncode:
+            print(f"取れない: {host}", r.stderr.decode()[:200], file=sys.stderr)
+            continue
+        # tar は渡した順に並ぶので、そのまま突き合わせる
+        with tarfile.open(fileobj=io.BytesIO(r.stdout)) as t:
+            for (i, _), m in zip(items, (m for m in t if m.isfile())):
+                out[i] = t.extractfile(m).read()
+    return [(os.path.basename(f), d) for f, d in zip(args, out)]
+
+
+def compose(items, nr, nc, maxw, maxh):
+    """(名前, バイト列) の並びを1枚の画像に組む。
+
+    **まず等倍で並べてみて、画面に入らないぶんだけ全体を縮める。**
+    枠に割り当ててから縮めると、1枚でも画面に収まる場合まで小さくなる。
+    段ごとに中央へ寄せ、**全体も余白を上下左右で分け合う。**
+    """
+    from PIL import Image, ImageDraw, ImageFont
+    font = None
+    for f in FONTS:
+        if os.path.exists(f):
+            font = ImageFont.truetype(f, LABEL_H - 4)
+            break
+    font = font or ImageFont.load_default()
+
+    tiles = [(n, Image.open(io.BytesIO(d)).convert("RGB")) for n, d in items]
+    rows = [tiles[i:i + nc] for i in range(0, len(tiles), nc)]
+
+    # 等倍のまま並べたときの寸法。**ラベルと隙間は縮まない**ので先に引いておく
+    need_w = max(sum(im.width for _, im in r) + GAP * (len(r) - 1) for r in rows)
+    need_h = sum(max(im.height for _, im in r) for r in rows)
+    room_w = maxw - GAP * (nc - 1)
+    room_h = maxh - LABEL_H * len(rows) - GAP * (len(rows) - 1)
+    k = min(room_w / need_w, room_h / need_h, 1.0)
+    if k < 1.0:
+        tiles = [(n, im.resize((max(1, int(im.width * k)), max(1, int(im.height * k))),
+                               Image.LANCZOS)) for n, im in tiles]
+        rows = [tiles[i:i + nc] for i in range(0, len(tiles), nc)]
+
+    rw = [sum(im.width for _, im in r) + GAP * (len(r) - 1) for r in rows]
+    rh = [max(im.height for _, im in r) + LABEL_H for r in rows]
+    W = max(rw)
+    H = sum(rh) + GAP * (len(rows) - 1)
+    out = Image.new("RGB", (W, H), BG)
+    d = ImageDraw.Draw(out)
+    y = 0
+    for row, w, h in zip(rows, rw, rh):
+        x = (W - w) // 2
+        for name, im in row:
+            d.text((x, y), name, font=font, fill=FG)
+            out.paste(im, (x, y + LABEL_H))
+            x += im.width + GAP
+        y += h + GAP
+    buf = io.BytesIO()
+    out.save(buf, "PNG")
+    return buf.getvalue(), W, H
+
+
+def wrap(seq):
+    """tmux は DCS の中身を素通しする。**中の ESC は二重にする決まり。**"""
+    return ("\033Ptmux;" + seq.replace("\033", "\033\033") + "\033\\").encode()
+
+
+def show(tty, png, row, col, c, r):
+    """画像を1枚、画面の絶対位置 (row, col) に、c 列 x r 行に収めて置く。
+
+    **転送と配置を分け、転送は 4096 文字ずつ別々の DCS で送る。**
+    全部を1つの DCS に詰めると、6枚を組んだ 3MB 程度で**丸ごと届かなくなる。**
+    転送（`a=t`）はカーソル位置に関係しないので分割してよく、
+    最後にカーソル移動と配置（`a=p`）だけを1つの DCS にまとめて送る。
+    f=100 PNG そのもの / q=2 端末からの返事を止める /
+    c,r 収めるセル数（**端末が実際のセル寸法で縮めてくれる**）。
+    """
+    b64 = base64.b64encode(png).decode()
+    with open(tty, "wb") as f:
+        first = True
+        while b64:
+            part, b64 = b64[:CHUNK], b64[CHUNK:]
+            head = "a=t,f=100,i=1,q=2," if first else ""
+            f.write(wrap(f"\033_G{head}m={1 if b64 else 0};{part}\033\\"))
+            first = False
+        # 位置を保存 -> 移動 -> 置く -> 戻す。**同じ DCS に入れる**
+        # （分けると tmux が合間に自分のカーソル移動を挟んで打ち消す）
+        f.write(wrap(f"\0337\033[{row};{col}H"
+                     f"\033_Ga=p,i=1,c={c},r={r},q=2\033\\\0338"))
+        f.flush()
+
+
+def geom(pane):
+    tty, cols, rows, ptop, pleft = tmux(
+        "display-message", "-p", "-t", pane,
+        "#{pane_tty} #{pane_width} #{pane_height} #{pane_top} #{pane_left}").split()
+    soff = 1 if tmux("show", "-gv", "status-position") == "top" else 0
+    return tty, int(cols), int(rows), int(ptop) + soff, int(pleft)
+
+
+def fit_cells(w, h, cols, rows):
+    """画面いっぱいに収まるセル数を、セルの縦横比だけから出す。
+
+    画面上の縦横比 = (c*CW)/(r*CH) を画像の縦横比に合わせる。
+    **下端は1行空ける。** ぴったり使い切ると端末が置き場所を確保できず、
+    画像が丸ごと出ないことがある。
+    """
+    ratio = (w / h) * CH / CW
+    r = max(1, min(rows - 2, int(cols / ratio)))
+    return max(1, min(cols, int(r * ratio))), r
+
+
+def draw(pane, png, w, h, hint=""):
+    """ペインを片付けてから画像を1枚置く。置いた後は何も書かない。
+
+    **画像が占めるセルに文字を書かれると、端末はそのセルの画像を捨てる。**
+    だから消去とカーソル移動を先に済ませ、再描画が落ち着いてから置く。
+    """
+    tty, cols, rows, ptop, pleft = geom(pane)
+    c, r = fit_cells(w, h, cols, rows)
+    with open(tty, "w") as t:
+        t.write("\033[H\033[2J" + f"\033[{rows};1H" + hint)
+    tmux("refresh-client")
+    time.sleep(0.3)
+    with open(tty, "w") as t:
+        t.write(wrap("\033_Ga=d,d=A,q=2\033\\").decode("latin1"))
+    show(tty, png,
+         ptop + 1 + max(0, (rows - 1 - r) // 2),
+         pleft + 1 + max(0, (cols - c) // 2), c, r)
+
+
+def clear(tty):
+    with open(tty, "wb") as f:
+        f.write(wrap("\033_Ga=d,d=A,q=2\033\\"))
+
+
+def view():
+    """専用ウィンドウの中で居座り、キーを待つ。`r` 描き直し / `q` 終了。
+
+    **画像を消す手段を必ず1つ持たせておく。** 端末が持っている画像は
+    画面の絶対位置に貼り付き、tmux からは消せないため。
+    """
+    import termios, tty as ttymod
+    pane = os.environ.get("TMUX_PANE", "")
+    # **合成が書き終わるのを待つ。** ビューアのペインは合成より先に作る
+    # （寸法を測る必要があるため）ので、待たないと**前回の画像を出してしまう。**
+    for _ in range(200):
+        if os.path.exists(f"{CACHE}/ready"):
+            break
+        time.sleep(0.05)
+    with open(f"{CACHE}/last.json") as f:
+        m = json.load(f)
+    png = open(f"{CACHE}/last.png", "rb").read()
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    shown = False
+    try:
+        ttymod.setcbreak(fd)
+        if m.get("nowait"):
+            draw(pane, png, m["w"], m["h"], m["hint"])
+            open(f"{CACHE}/shown", "w").close()
+            shown = True
+        else:
+            # **最初は案内だけ。** 押されるまで描かない
+            tty, _, rows, _, _ = geom(pane)
+            with open(tty, "w") as t:
+                t.write("\033[H\033[2J" + f"\033[{rows};1H"
+                        + f"  {m['names']}   r 表示   q 終了")
+        while True:
+            k = sys.stdin.read(1)
+            if k in ("q", "Q", "\x03", "\x04"):
+                break
+            if k in ("r", "R"):
+                draw(pane, png, m["w"], m["h"], m["hint"])
+                # **描いたことを残す。** フックからの貼り直しは
+                # 一度でも自分で出した後だけにする
+                open(f"{CACHE}/shown", "w").close()
+                shown = True
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        if shown:
+            os.remove(f"{CACHE}/shown")
+        clear(geom(pane)[0])
+
+
+def redraw():
+    """最後に出した画像を貼り直す。ウィンドウに入るたびにフックから呼ばれる。"""
+    # **一度も出していないうちは貼り直さない**（`r` を押すまで出さない約束）
+    if not os.path.exists(f"{CACHE}/shown"):
+        return
+    try:
+        with open(f"{CACHE}/last.json") as f:
+            m = json.load(f)
+        png = open(f"{CACHE}/last.png", "rb").read()
+    except OSError:
+        return
+    if not tmux("display-message", "-p", "-t", m["pane"], "#{pane_tty}"):
+        return
+    draw(m["pane"], png, m["w"], m["h"], m.get("hint", ""))
+
+
+def main():
+    args = sys.argv[1:]
+    if args[:1] == ["--redraw"]:
+        return redraw()
+    if args[:1] == ["--view"]:
+        return view()
+    spec = os.environ.get("SHOW_IMAGE_GRID")
+    nowait = os.environ.get("SHOW_IMAGE_NOWAIT") == "1"
+    place = os.environ.get("SHOW_IMAGE_PLACE", "pane")
+    while args and args[0] in ("-g", "-n", "-p", "-v", "-w"):
+        if args[0] == "-n":
+            nowait, args = True, args[1:]
+        elif args[0] in ("-p", "-v", "-w"):
+            place = {"-p": "pane", "-v": "vpane", "-w": "window"}[args[0]]
+            args = args[1:]
+        elif len(args) >= 2:
+            spec, args = args[1], args[2:]
+        else:
+            break
+    if not args:
+        sys.exit(__doc__)
+    if not os.environ.get("TMUX"):
+        sys.exit("tmux の中で実行すること")
+
+    items = [(n, d) for n, d in read(args) if d is not None]
+    for n, d in read(args):
+        if d is None:
+            print("ない:", n, file=sys.stderr)
+    if not items:
+        sys.exit("表示できる画像が無い")
+
+    # **描いている間はフックを外しておく。**
+    # 下の kill-window でウィンドウが切り替わるとフックが走り、
+    # `run-shell -b` は非同期なので**描いた直後に画像を消しに来ることがある。**
+    # 2回目以降だけ表示されない、という形で出る
+    tmux("set-hook", "-gu", "after-select-window[99]")
+    tmux("set-hook", "-gu", "window-linked[99]")
+
+    # 専用ウィンドウは毎回作り直す。使い回すと前の描画が残る
+    subprocess.run(["tmux", "kill-window", "-t", "=" + WIN], capture_output=True)
+    me = os.path.abspath(__file__)
+    view_cmd = f"exec {me} --view"
+
+    os.makedirs(CACHE, exist_ok=True)
+    if os.path.exists(f"{CACHE}/ready"):
+        os.remove(f"{CACHE}/ready")          # 前回の分。**ペインを作る前に消す**
+
+    # **前のビューアは畳み、端末に残っている画像も消す。**
+    # 畳むだけでは**前の画像が画面に残ったまま**で、新しいのを描くまでの間
+    # 一瞬見えてしまう（画像は端末が持っていて tmux は消せない）
+    old = ""
+    try:
+        with open(f"{CACHE}/last.json") as f:
+            old = json.load(f).get("pane", "")
+    except OSError:
+        pass
+    if old and tmux("display-message", "-p", "-t", old, "#{pane_start_command}"):
+        clear(tmux("display-message", "-p", "-t", old, "#{pane_tty}"))
+        subprocess.run(["tmux", "kill-pane", "-t", old], capture_output=True)
+    subprocess.run(["tmux", "kill-window", "-t", "=" + WIN], capture_output=True)
+
+    if place == "window":
+        pane = tmux("new-window", "-d", "-n", WIN, "-P", "-F", "#{pane_id}", view_cmd)
+    else:
+        # 今のウィンドウを分けて出す。**claude と並べて見られる**
+        pane = tmux("split-window", "-h" if place == "pane" else "-v", "-d",
+                    "-t", os.environ.get("TMUX_PANE", ""),
+                    "-P", "-F", "#{pane_id}", view_cmd)
+
+    nr, nc = grid(len(items), spec)
+    _, cols, rows, _, _ = geom(pane)
+    # 組む解像度は画面の見積もりより多めに取る。**端末に縮小させるため。**
+    png, w, h = compose(items, nr, nc, cols * CW * 2, (rows - 1) * CH * 2)
+
+    os.makedirs(CACHE, exist_ok=True)
+    for f in ("shown", "ready"):
+        if os.path.exists(f"{CACHE}/{f}"):
+            os.remove(f"{CACHE}/{f}")
+    with open(f"{CACHE}/last.png", "wb") as f:
+        f.write(png)
+    with open(f"{CACHE}/last.json", "w") as f:
+        json.dump({"pane": pane, "w": w, "h": h, "place": place,
+                   "names": " / ".join(n for n, _ in items)[:120],
+                   "nowait": nowait,
+                   "hint": "  r 描き直し   q 終了"}, f)
+
+    open(f"{CACHE}/ready", "w").close()      # ここでビューアが動き出す
+
+    # **キーを受けるのはビューアなので、そこへ移る。**
+    # `r` / `q` を押せる状態にしておかないと、待たせる意味が無い
+    if place == "window":
+        tmux("select-window", "-t", "=" + WIN)
+    else:
+        tmux("select-pane", "-t", pane)
+
+    hook = os.path.join(os.path.dirname(os.path.abspath(__file__)), "on-window")
+    tmux("set-hook", "-g", "after-select-window[99]", f"run-shell -b {hook}")
+    tmux("set-hook", "-g", "window-linked[99]", f"run-shell -b {hook}")
+    print(f"表示した: {len(items)}枚 {nr}段{nc}列 {w}x{h} -> {place}"
+          + ("（q 終了 / r 描き直し）" if nowait else "（r を押すと出る / q 終了）")
+          + ("claude に戻るのは prefix + o" if place != "window"
+             else "claude に戻るのは prefix + p"))
+
+
+if __name__ == "__main__":
+    main()
