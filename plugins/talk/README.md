@@ -23,7 +23,14 @@ Claude Code のセッションが、codex や grok を会話の相手にして�
 
 - tmux (claude のセッションが tmux の中で動いていれば、その server に窓を作る)
 - codex CLI (`codex`) / Grok Build (`grok`)。使う方だけでよい
-- 使う repo を、相手が信頼済みにしていること。どちらも初回はフォルダの信頼の確認で止まり、sandbox の中では信頼を保存できない。repo ごとに一度、sandbox なしで相手を起動して信頼を選ぶ (`codex` は「Trust and continue」、`grok` は `y`)
+## フォルダの信頼
+
+codex も grok も、信頼していない repo では起動時にフォルダの信頼の確認で止まる。既定 (`config.sh` の `AUTO_TRUST=1`) では、起動のスクリプトがその画面に「信頼する」のキーを送って先へ進める。
+
+- codex は選んだ信頼が `~/.codex/config.toml` に残るので、確認が出るのは repo ごとに 1 回。
+- grok は sandbox の中では信頼を保存できないので、起動のたびに確認が出て、そのたびに答える。
+
+信頼すると、相手はその repo の AGENTS.md・hook・MCP などの設定を読んで実行する。他人の repo で使うときは `AUTO_TRUST=0` にし、確認で止まったら中身を見てから自分で信頼を選ぶ。
 
 ## 使い方
 
@@ -40,7 +47,7 @@ claude plugin install talk@claude-skills --scope project
 
 | 変えたいもの | 場所 |
 |---|---|
-| 往復の上限、相手に足す引数 (reasoning effort など) | `config.sh` |
+| 往復の上限、フォルダの信頼を自動で選ぶか、相手に足す引数 (reasoning effort など) | `config.sh` |
 | 終わる条件の判定 | `bin/judge.sh` の `ended_after` |
 | 相手ごとの起動のしかたと、画面の読み取りに使う正規表現 | `agents.sh` |
 | 相手に渡す手順 | `BRIEF.md` (共通)、`modes/{目的}.md` |

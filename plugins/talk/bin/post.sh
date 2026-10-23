@@ -43,6 +43,7 @@ if alive; then
   "$BIN/send.sh" "$dir" "$prev が届いた。$briefs の手順どおりに読み、返答を $next に書く。"
 else
   # 窓が落ちていた (相手が終わった・人間が閉じた) ときは、新しい相手に経緯ごと読ませる
+  prompt_head="あなたはclaudeとの会話の相手"
   echo "あなたは claude との会話の相手。claude が作業している repo は $repo、往復の上限は $MAX_ROUND_TRIPS。$briefs を読み、その手順に従って、$dir にあるこれまでの発言を番号順に読んだうえで $prev に返答し、$next に書く。" > "$dir/prompt.txt"
   if [[ -n "${TMUX:-}" ]]; then
     target=()
@@ -54,16 +55,33 @@ else
   window="$(tm new-window -d -P -F '#{session_name}:#{window_id}' "${target[@]}" \
     -n "tk:$agent:$(basename "$dir" | cut -d- -f3-)" -c "$dir" "$BIN/run.sh $dir")"
   echo "$window" > "$dir/tmux_window"
-  ready=""
-  for _ in $(seq 1 60); do
+  ready="" trusted=0
+  for _ in $(seq 1 120); do
     screen="$(tm capture-pane -p -t "$window" 2>/dev/null || true)"
-    # repo を相手が信頼済みとして保存していないと、確認の画面で止まって先へ進まない
+    # repo を相手が信頼済みとして保存していないと、確認の画面で止まって先へ進まない。
+    # 起動の画面にも製品名などが出るので、起動できたかより先に見る
     if grep -q "$AGENT_TRUST_RE" <<< "$screen"; then
-      tm kill-window -t "$window" 2>/dev/null || true
-      echo "$agent が $repo を信頼済みとして扱っていない。一度 sandbox なしの $agent を $repo で起動して信頼を選んでから、やり直す" >&2
-      exit 1
+      if [[ "$AUTO_TRUST" != 1 ]]; then
+        tm kill-window -t "$window" 2>/dev/null || true
+        echo "$agent が $repo を信頼済みとして扱っていない。sandbox なしの $agent を $repo で起動して信頼を選ぶか、AUTO_TRUST=1 でやり直す" >&2
+        exit 1
+      fi
+      # キーが届く前に画面を読み直して 2 回送らないよう、送ったら画面が変わるまで間を置く。3 回送っても消えなければ諦める
+      if (( trusted >= 3 )); then
+        tm kill-window -t "$window" 2>/dev/null || true
+        echo "$agent の信頼の確認にキー ($AGENT_TRUST_KEY) を送っても進まない。画面の文言が変わった可能性がある (agents.sh)" >&2
+        exit 1
+      fi
+      tm send-keys -t "$window" "$AGENT_TRUST_KEY"
+      trusted=$((trusted + 1))
+      sleep 2
+      continue
     fi
-    grep -q "$AGENT_READY_RE" <<< "$screen" && { ready=1; break; }
+    # 起動の見出しなどは信頼の確認より先に出ることがあるので印にしない。会話が始まると渡した指示が履歴として画面に出る。
+    # 画面は幅で折り返して字下げが入るので、空白と改行を除いて比べる
+    if tr -d '\n' <<< "$screen" | sed 's/[[:space:] ]//g' | grep -qF "$prompt_head"; then
+      ready=1; break
+    fi
     sleep 0.5
   done
   { [[ -n "$ready" ]] && alive; } || { echo "$agent の起動に失敗: $(cat "$dir/status" 2>/dev/null)" >&2; exit 1; }
