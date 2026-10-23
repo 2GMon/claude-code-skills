@@ -1,0 +1,8 @@
+{
+  "name": "talk",
+  "description": "codex か grok を tmux の窓で会話の相手として起動し、ファイルで発言をやり取りして、両者が合意するか往復の上限に達するまでレビューや調査を続ける。web 検索は codex、X の検索は grok に頼む。",
+  "author": {
+    "name": "t2gmon",
+    "email": ""
+  }
+}
